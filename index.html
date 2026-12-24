@@ -158,6 +158,15 @@ body.film-open{overflow:hidden}
  #filmMask span{font-size:10px}
 }
 
+#mixTools{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg);margin:0 0 12px}
+#filmListen{display:block;width:100%;height:40px;margin:7px auto}
+#filmMixText{font-size:12px;font-weight:650;line-height:1.35;display:block}
+#filmWav{display:block;color:var(--accent);text-decoration:underline;text-underline-offset:3px;font-size:13px;font-weight:700;padding:5px 0}
+#filmRepairBtn{display:block;width:100%;margin-top:8px;min-height:42px}
+#filmDialog .filmLayout{align-items:start}
+#filmDialog .filmFrame{margin:0 auto}
+@media(min-width:621px){#filmDialog .filmFrame{position:sticky;top:0}}
+
 </style>
 </head>
 <body>
@@ -236,19 +245,28 @@ body.film-open{overflow:hidden}
   </div>
   <div class="filmOptions">
    <div class="filmSpecs"><b>1080 × 1920</b><span id="filmLength"></span></div>
+   <div id="mixTools" hidden>
+    <b id="filmMixText"></b>
+    <audio id="filmListen" controls preload="auto" aria-label="Senkron miksi dinle"></audio>
+    <a id="filmWav" download>Senkron WAV indir</a>
+   </div>
    <div id="filmPanel">
-    <label class="filmSeek">Kare önizlemesi <output id="filmTime">0:00</output><input aria-label="Kare seç" type="range" id="filmSeek" min="0" max="1" step=".01" value="0"></label>
+    <label class="filmSeek">Zaman çizgisi <output id="filmTime">0:00</output><input aria-label="Kare seç" type="range" id="filmSeek" min="0" max="1" step=".01" value="0"></label>
     <label class="field">Altta bırakılan boşluk<select id="filmSafe"></select></label>
     <label class="check"><input type="checkbox" id="filmGuide" checked> Rehberi göster (videoya girmez)</label>
     <div class="field-grid">
      <label class="field">Kare hızı<select id="filmFPS"><option value="30">30 FPS</option><option value="60">60 FPS</option></select></label>
      <label class="field">Hedef kalite<select id="filmQuality"><option value="12">12 Mb/sn</option><option value="18" selected>18 Mb/sn</option><option value="24">24 Mb/sn</option></select></label>
     </div>
-    <label class="field">Kodlama<select id="filmMode"><option value="auto">Otomatik · MP4 öncelikli</option><option value="live">Gerçek zamanlı · uyumluluk</option></select></label>
+    <label class="field">Kodlama<select id="filmMode"><option value="auto">Otomatik · MP4 / MOV</option><option value="mov">iPhone · MOV + PCM öncelikli</option><option value="live">Gerçek zamanlı · uyumluluk</option></select></label>
    </div>
    <progress id="filmProgress" max="1" value="0" hidden></progress>
    <p id="filmInfo" role="status" aria-live="polite">Hazırlanıyor…</p>
    <button class="primary" id="filmMake" hidden>Videoyu oluştur</button>
+   <div id="filmRepair" hidden>
+    <button class="secondary" id="filmRepairBtn">Sessiz videoya ses ekle</button>
+    <input type="file" accept=".mp4,.mov,video/mp4,video/quicktime" id="filmSource" hidden>
+   </div>
    <div id="filmResult" hidden>
     <button class="primary" id="filmShare" hidden>Paylaş / Kaydet</button>
     <a class="secondary" id="filmDownload" download>Videoyu indir</a>
@@ -1031,55 +1049,164 @@ function renderEngine(plan,canvas,images){
  }
  return {draw,free(){for(const b of [base,...masks])if(b)b.width=b.height=1}}
 }
-// ISO BMFF writer. One contiguous chunk per track; AVC samples have length-prefixed
-// NALs, no B-frames. Reject a reordering encoder and fall back to the native recorder.
-function packMP4(video,audio,fps){
- const u8=(...n)=>new Uint8Array(n),u16=n=>u8(n>>8,n),u32=n=>u8(n>>>24,n>>>16,n>>>8,n);
- const str=s=>u8(...Array.from(s,c=>c.charCodeAt(0))),zero=n=>new Uint8Array(n);
- function join(...parts){const data=zero(parts.reduce((a,b)=>a+b.length,0));let n=0;for(const p of parts){data.set(p,n);n+=p.length}return data}
- const box=(type,...a)=>{let v=join(...a);return join(u32(v.length+8),str(type),v)};
- const full=(type,flags,...a)=>box(type,u32(flags),...a);
- const matrix=join(u32(65536),zero(12),u32(65536),zero(12),u32(0x40000000));
- const ftyp=box('ftyp',str('isom'),u32(512),str('isomiso2avc1mp41'));
- const size=t=>t.chunks.reduce((a,v)=>a+v.length,0),vs=size(video),as=size(audio);
- if(!vs||!as||!video.desc?.length||!video.keys.length)throw Error('Eksik ses veya görüntü verisi.');
- const mdat=join(u32(8+vs+as),str('mdat')),offset=ftyp.length+8;
- const acfg=audio.desc?.length?audio.desc:u8(0x11,0x90);
- const desc=(tag,...parts)=>{let p=join(...parts);if(p.length>127)throw Error('AAC profili desteklenmiyor.');return join(u8(tag,p.length),p)};
- const es=desc(3,u16(2),u8(0),desc(4,u8(64,21,0,16,0),u32(256000),u32(192000),desc(5,acfg)),desc(6,u8(2)));
- const avc=box('avc1',zero(6),u16(1),zero(16),u16(W),u16(H),u32(0x480000),u32(0x480000),zero(4),u16(1),zero(32),u16(24),u16(65535),box('avcC',video.desc));
- const aac=box('mp4a',zero(6),u16(1),zero(8),u16(2),u16(16),zero(4),u32(SR*65536),full('esds',0,es));
- const ticks=v=>Math.ceil(1000*v),total=ticks(video.chunks.length/fps);
- function trak(a){
-  const track=a?audio:video,n=track.chunks.length,scale=a?SR:90000,delta=a?1024:90000/fps,span=n*delta;
-  const tkhd=full('tkhd',7,zero(8),u32(a?2:1),zero(4),u32(ticks(span/scale)),zero(12),u16(a?256:0),zero(2),matrix,u32(a?0:W*65536),u32(a?0:H*65536));
-  const mdhd=full('mdhd',0,zero(8),u32(scale),u32(span),u16(0x55c4),zero(2));
-  const hdlr=full('hdlr',0,zero(4),str(a?'soun':'vide'),zero(12),str(a?'SoundHandler':'VideoHandler'),zero(1));
-  const dinf=box('dinf',full('dref',0,u32(1),full('url ',1)));
-  const sz=zero(n*4),view=new DataView(sz.buffer);track.chunks.forEach((v,i)=>view.setUint32(i*4,v.length));
-  const stbl=box('stbl',full('stsd',0,u32(1),a?aac:avc),full('stts',0,u32(1),u32(n),u32(delta)),
-    a?zero(0):full('stss',0,u32(track.keys.length),...track.keys.map(u32)),
-    full('stsc',0,u32(1),u32(1),u32(n),u32(1)),full('stsz',0,u32(0),u32(n),sz),full('stco',0,u32(1),u32(offset+(a?vs:0))));
-  return box('trak',tkhd,box('mdia',mdhd,hdlr,box('minf',a?full('smhd',0,zero(4)):full('vmhd',1,zero(8)),dinf,stbl)))
+// The mix is frozen once. Audition, backup and video all use these same samples.
+function hasSignal(buf){
+ for(let c=0;c<(buf.numberOfChannels||2);c++){
+  const d=buf.getChannelData(c);
+  for(let i=0;i<d.length;i++)if(Number.isFinite(d[i])&&Math.abs(d[i])>.0001)return true
  }
- const mvhd=full('mvhd',0,zero(8),u32(1000),u32(max(total,ticks(audio.chunks.length*1024/SR))),u32(65536),u16(256),zero(10),matrix,zero(24),u32(3));
- const moov=box('moov',mvhd,trak(false),trak(true));
- return new Blob([ftyp,mdat,...video.chunks,...audio.chunks,moov],{type:'video/mp4'})
+ return false
+}
+function toPCM(buf){
+ const left=buf.getChannelData(0),right=buf.getChannelData(1),out=new Uint8Array(buf.length*4);
+ const v=new DataView(out.buffer);
+ for(let i=0;i<buf.length;i++){
+  v.setInt16(i*4,Math.round(clamp(left[i],-1,1)*32767),true);
+  v.setInt16(i*4+2,Math.round(clamp(right[i],-1,1)*32767),true)
+ }
+ return out
+}
+function wav(data){
+ const bytes=new Uint8Array(44),d=new DataView(bytes.buffer);
+ function tag(i,s){for(let j=0;j<4;j++)bytes[i+j]=s.charCodeAt(j)}
+ tag(0,'RIFF');d.setUint32(4,data.length+36,true);tag(8,'WAVE');tag(12,'fmt ');
+ d.setUint32(16,16,true);d.setUint16(20,1,true);d.setUint16(22,2,true);
+ d.setUint32(24,SR,true);d.setUint32(28,SR*4,true);d.setUint16(32,4,true);
+ d.setUint16(34,16,true);tag(36,'data');d.setUint32(40,data.length,true);
+ return new Blob([bytes,data],{type:'audio/wav'})
+}
+const u8=(...n)=>new Uint8Array(n),u16=n=>u8(n>>8,n),u32=n=>u8(n>>>24,n>>>16,n>>>8,n);
+const str=s=>u8(...Array.from(s,c=>c.charCodeAt(0))),zero=n=>new Uint8Array(n);
+function join(...parts){const data=zero(parts.reduce((a,b)=>a+b.length,0));let n=0;for(const p of parts){data.set(p,n);n+=p.length}return data}
+const box=(type,...a)=>{let v=join(...a);return join(u32(v.length+8),str(type),v)};
+const full=(type,flags,...a)=>box(type,u32(flags),...a);
+const matrix=join(u32(65536),zero(12),u32(65536),zero(12),u32(0x40000000));
+const mp4brand=box('ftyp',str('isom'),u32(512),str('isomiso2avc1mp41'));
+const movbrand=box('ftyp',str('qt  '),u32(0),str('qt  '));
+const trackSize=t=>t.chunks.reduce((a,v)=>a+v.length,0);
+function soundEntry(pcm){
+ const spec=join(zero(6),u16(1),zero(8),u16(2),u16(16),zero(4),u32(SR*65536));
+ if(pcm)return box('sowt',spec);
+ // AudioSpecificConfig for AAC-LC, 48 kHz, stereo. Never insert an OS-specific cookie here.
+ const desc=(tag,...parts)=>{let p=join(...parts);return join(u8(tag,p.length),p)};
+ const es=desc(3,u16(2),u8(0),desc(4,u8(64,21,0,16,0),u32(256000),u32(192000),desc(5,u8(0x11,0x90))),desc(6,u8(2)));
+ return box('mp4a',spec,full('esds',0,es))
+}
+function mediaTrack(track,a,offset,id,timescale=1000,fps=30){
+ const pcm=!!(a&&track.pcm),n=pcm?trackSize(track)/4:track.chunks.length;
+ const scale=a?SR:90000,delta=a?(pcm?1:1024):90000/fps,span=n*delta;
+ if(!n||!Number.isInteger(n))throw Error('Eksik ses veya görüntü verisi.');
+ const tkhd=full('tkhd',7,zero(8),u32(id),zero(4),u32(Math.ceil(timescale*span/scale)),zero(12),u16(a?256:0),zero(2),matrix,u32(a?0:W*65536),u32(a?0:H*65536));
+ const mdhd=full('mdhd',0,zero(8),u32(scale),u32(span),u16(0x55c4),zero(2));
+ const hdlr=full('hdlr',0,zero(4),str(a?'soun':'vide'),zero(12),str(a?'SoundHandler':'VideoHandler'),zero(1));
+ const dinf=box('dinf',full('dref',0,u32(1),full('url ',1)));
+ const entry=a?soundEntry(pcm):box('avc1',zero(6),u16(1),zero(16),u16(W),u16(H),u32(0x480000),u32(0x480000),zero(4),u16(1),zero(32),u16(24),u16(65535),box('avcC',track.desc));
+ const sz=zero(pcm?0:n*4),view=new DataView(sz.buffer);
+ if(!pcm)track.chunks.forEach((v,i)=>view.setUint32(i*4,v.length));
+ const stbl=box('stbl',full('stsd',0,u32(1),entry),full('stts',0,u32(1),u32(n),u32(delta)),
+   a?zero(0):full('stss',0,u32(track.keys.length),...track.keys.map(u32)),
+   full('stsc',0,u32(1),u32(1),u32(n),u32(1)),full('stsz',0,u32(pcm?4:0),u32(n),sz),full('stco',0,u32(1),u32(offset)));
+ return box('trak',tkhd,box('mdia',mdhd,hdlr,box('minf',a?full('smhd',0,zero(4)):full('vmhd',1,zero(8)),dinf,stbl)))
+}
+function packMP4(video,audio,fps){
+ const ftyp=audio.pcm?movbrand:mp4brand,vs=video?trackSize(video):0,as=trackSize(audio);
+ if(!as||(video&&(!vs||!video.desc?.length||!video.keys.length)))throw Error('Eksik ses veya görüntü verisi.');
+ const total=max(video?video.chunks.length/fps:0,(audio.pcm?as/4:audio.chunks.length*1024)/SR);
+ const mvhd=full('mvhd',0,zero(8),u32(1000),u32(Math.ceil(total*1000)),u32(65536),u16(256),zero(10),matrix,zero(24),u32(3));
+ const meta=offset=>box('moov',mvhd,video?mediaTrack(video,false,offset,1,1000,fps):zero(0),mediaTrack(audio,true,offset+vs,2));
+ const moov=meta(ftyp.length+meta(0).length+8);
+ return new Blob([ftyp,moov,u32(8+vs+as),str('mdat'),...(video?video.chunks:[]),...audio.chunks],{type:!video?'audio/mp4':audio.pcm?'video/quicktime':'video/mp4'})
+}
+// Add PCM to a flat, already rendered MP4/MOV, without decoding a single video frame.
+// Keep every original media offset by replacing the old moov in place with free.
+const read32=(b,o)=>new DataView(b.buffer,b.byteOffset,b.byteLength).getUint32(o);
+const four=(b,o)=>String.fromCharCode(...b.subarray(o,o+4));
+function children(b){
+ const a=[];for(let i=8;i<b.length;){
+  if(i+8>b.length)throw Error('Eksik video başlığı.');
+  const n=read32(b,i);if(n<8||n>b.length-i)throw Error('Standart MP4 veya MOV seç.');
+  a.push(b.subarray(i,i+n));i+=n
+ }return a
+}
+const boxType=b=>four(b,4),child=(b,t)=>children(b).find(x=>boxType(x)===t);
+async function attachMix(file,raw,manual=true){
+ const bad=()=>{throw Error('Bu dosya kesintisiz bir MP4/MOV değil. Videoyu yeniden oluştur veya WAV kullan.')};
+ if(file.size>600000000)bad();
+ let start=0,old,parts=[],data=false,brand=false;
+ while(start<file.size){
+  const head=new Uint8Array(await file.slice(start,start+16).arrayBuffer());
+  if(head.length<8)bad();
+  let n=read32(head,0),type=four(head,4);
+  if(n===1){if(head.length<16||read32(head,8))bad();n=read32(head,12)}
+  if(!n&&type==='mdat'){n=file.size-start;parts.push(u32(n));start+=4;n-=4}
+  if(n<8||start+n>file.size||type==='moof'||parts.length>1000)bad();
+  if(type==='moov'){
+   if(old||n>12000000)bad();old=new Uint8Array(await file.slice(start,start+n).arrayBuffer());
+   parts.push(u32(n),str('free'),zero(n-8))
+  }else if(type==='ftyp'){
+   if(n<20||n>4096||n%4!==0)bad();
+   parts.push(box('ftyp',str('qt  '),u32(0),...Array((n-16)/4).fill(str('qt  '))));brand=true
+  }else{if(type==='mdat')data=true;parts.push(file.slice(start,start+n))}
+  start+=n
+ }
+ if(!brand||!data||!old||child(old,'mvex'))bad();
+ const header=child(old,'mvhd')?.slice();if(!header||header[8]!==0||header.length<108)bad();
+ const scale=read32(header,20),duration=read32(header,24)/scale;
+ if(!scale||!duration||duration>181)bad();
+ if(Math.abs(raw.length/(4*SR)-duration)>.32)throw Error('Video '+duration.toFixed(2)+' sn, miks '+(raw.length/(4*SR)).toFixed(2)+' sn. Aynı tur sürelerini ve ses dosyalarını seç.');
+ let picture;
+ for(const tr of children(old).filter(a=>boxType(a)==='trak')){
+  const h=child(child(tr,'mdia'),'hdlr'),kind=four(h,16);
+  if(kind==='vide'){if(picture)bad();picture=tr}
+  if(manual&&kind==='soun')throw Error('Seçtiğin videoda zaten ses kanalı var. Sessiz MP4’ü seç.')
+ }
+ if(!picture)bad();
+ const tk=child(picture,'tkhd'),id=read32(tk,tk[8]===1?28:20)+1;
+ header.set(u32(id+1),header.length-4);
+ let frames=Math.floor(duration*SR),bytes=raw.subarray(0,frames*4);
+ const chunks=[bytes];if(bytes.length<frames*4)chunks.push(zero(frames*4-bytes.length));
+ const track=mediaTrack({pcm:true,chunks},true,file.size+8,id,scale);
+ const meta=box('moov',header,picture,track);
+ return new Blob([...parts,u32(frames*4+8),str('mdat'),...chunks,meta],{type:'video/quicktime'})
 }
 async function codecSettings(fps,bitrate){
- if(!window.VideoEncoder||!window.AudioEncoder||!window.VideoFrame||!window.AudioData)return null;
- try{
-  const a={codec:'mp4a.40.2',sampleRate:SR,numberOfChannels:2,bitrate:192000};
-  if(!(await AudioEncoder.isConfigSupported(a)).supported)return null;
-  for(let profile of ['4200','4d00','6400']){
-   const v={codec:'avc1.'+profile+(fps===60?'2a':'28'),width:W,height:H,bitrate,framerate:fps,latencyMode:'realtime',avc:{format:'avc'}};
-   if((await VideoEncoder.isConfigSupported(v)).supported)return {v,a}
-  }
- }catch{}return null
+ if(!window.VideoEncoder||!window.VideoFrame)return null;
+ for(let profile of ['4200','4d00','6400']){
+  const v={codec:'avc1.'+profile+(fps===60?'2a':'28'),width:W,height:H,bitrate,framerate:fps,latencyMode:'realtime',avc:{format:'avc'}};
+  try{if((await VideoEncoder.isConfigSupported(v)).supported)return {v}}catch{}
+ }
+ return null
 }
-async function encodeFixed(j,pcm,config){
- const video={chunks:[],keys:[]},audio={chunks:[]},count=Math.ceil(j.plan.total*j.fps);
- let fault=null,bytes=0,lastTime=-1,ve,ae;
+async function verifySound(blob,duration){
+ const decoded=await ac.decodeAudioData(await blob.arrayBuffer());
+ if(!hasSignal(decoded)||Math.abs(decoded.duration-duration)>.45)throw Error('Ses kanalı boş veya eksik.')
+}
+async function compressedTrack(j){
+ const cfg={codec:'mp4a.40.2',sampleRate:SR,numberOfChannels:2,bitrate:192000};
+ if(!window.AudioEncoder||!window.AudioData||!(await AudioEncoder.isConfigSupported(cfg)).supported)throw Error('AAC kullanılamıyor.');
+ const audio={chunks:[]},pcm=j.pcm;
+ let fault,ae=new AudioEncoder({error:e=>fault=e,output(chunk){
+  const b=zero(chunk.byteLength);chunk.copyTo(b);audio.chunks.push(b)
+ }});
+ try{
+  ae.configure(cfg);
+  const l=pcm.getChannelData(0),r=pcm.getChannelData(1);
+  for(let i=0;i<l.length;i+=4096){
+   j.check();if(fault)throw fault;
+   const n=min(4096,l.length-i),data=new Float32Array(n*2);
+   data.set(l.subarray(i,i+n));data.set(r.subarray(i,i+n),n);
+   const f=new AudioData({format:'f32-planar',sampleRate:SR,numberOfChannels:2,numberOfFrames:n,timestamp:Math.round(i*1e6/SR),data});
+   try{ae.encode(f)}finally{f.close()}
+   const now=performance.now();
+   while(ae.encodeQueueSize>10){j.check();if(fault||performance.now()-now>8000)throw Error('AAC zaman aşımı.');await pause(6)}
+  }
+  await ae.flush();if(fault)throw fault;j.check();
+  await verifySound(packMP4(null,audio,30),j.plan.total);return audio
+ }finally{if(ae.state!=='closed')ae.close()}
+}
+async function encodeFixed(j,audio,config){
+ const video={chunks:[],keys:[]},count=Math.ceil(j.plan.total*j.fps);
+ let fault=null,bytes=0,lastTime=-1,ve;
  function handler(track){return {error:e=>{fault=e},output(chunk,meta){
   if(fault)return;
   try{
@@ -1102,17 +1229,6 @@ async function encodeFixed(j,pcm,config){
   let start=performance.now();while(enc.encodeQueueSize>n){guard();if(performance.now()-start>12000)throw Error('Kodlayıcı yanıt vermedi.');await pause(5)}
  }
  try{
-  ae=new AudioEncoder(handler(audio));ae.configure(config.a);
-  const l=pcm.getChannelData(0),r=pcm.getChannelData(1);
-  for(let i=0;i<l.length;i+=4096){
-   guard();let n=min(4096,l.length-i),data=new Float32Array(n*2);
-   data.set(l.subarray(i,i+n));data.set(r.subarray(i,i+n),n);
-   const f=new AudioData({format:'f32-planar',sampleRate:SR,numberOfChannels:2,numberOfFrames:n,timestamp:Math.round(i*1e6/SR),data});
-   try{ae.encode(f)}finally{f.close()}
-   await drain(ae,10)
-  }
-  await ae.flush();guard();ae.close();
-  if(!audio.chunks.length)throw Error('AAC verisi boş.');
   ve=new VideoEncoder(handler(video));ve.configure(config.v);
   const stamp=i=>Math.round(i*1e6/j.fps);
   let update=0;
@@ -1121,14 +1237,14 @@ async function encodeFixed(j,pcm,config){
    const f=new VideoFrame(j.canvas,{timestamp:stamp(i),duration:stamp(i+1)-stamp(i)});
    try{ve.encode(f,{keyFrame:i%(j.fps*2)===0})}finally{f.close()}
    await drain(ve,4);
-   if(performance.now()-update>75){update=performance.now();progress(i/count,'MP4 oluşturuluyor');await pause(0)}
+   if(performance.now()-update>75){update=performance.now();progress(i/count,audio.pcm?'MOV + stereo ses':'MP4 + AAC');await pause(0)}
    if(i-video.chunks.length>max(32,j.fps))throw Error('Kareler gecikti.')
   }
   await ve.flush();guard();
   if(video.chunks.length!==count)throw Error('Eksik kare.');
   return packMP4(video,audio,j.fps)
  }finally{
-  for(let e of [ve,ae])if(e&&e.state!=='closed')try{e.close()}catch{}
+  for(let e of [ve])if(e&&e.state!=='closed')try{e.close()}catch{}
  }
 }
 function availableFormats(){
@@ -1145,11 +1261,14 @@ async function realtime(j,pcm){
  let stream,rec,raf,watch,finish,since,done=false;
  try{
   const canvas=j.canvas;
-  j.engine.draw(0);stream=canvas.captureStream(j.fps);
-  for(const track of out.stream.getAudioTracks())stream.addTrack(track);
-  src.buffer=pcm;src.connect(out);
+  j.engine.draw(0);
+  const picture=canvas.captureStream(j.fps);
+  const sound=out.stream.getAudioTracks()[0];
+  if(!sound||sound.readyState!=='live'){picture.getTracks().forEach(t=>t.stop());throw Error('Canlı ses kanalı başlatılamadı.')}
+  stream=new MediaStream([picture.getVideoTracks()[0],sound]);
+  src.buffer=pcm;src.connect(out);src.connect(ac.destination);
   for(const mimeType of formats){
-   try{rec=new MediaRecorder(stream,{mimeType,videoBitsPerSecond:j.bitrate,audioBitsPerSecond:192000});rec.start(1000);break}catch{rec=null}
+   try{rec=new MediaRecorder(stream,{mimeType,videoBitsPerSecond:j.bitrate,audioBitsPerSecond:192000});rec.start();break}catch{rec=null}
   }
   if(!rec)throw Error('Kayıt başlatılamadı. 30 FPS ile veya başka bir tarayıcıda dene.');
   return await new Promise((resolve,reject)=>{
@@ -1182,6 +1301,7 @@ async function realtime(j,pcm){
  }
 }
 // Local export panel. DOM-only controls, overlays and guides never enter the frame.
+const listen=$('filmListen'),wavLink=$('filmWav');
 const dlg=$('filmDialog'),cv=$('filmCanvas'),movie=$('filmVideo'),seek=$('filmSeek'),guide=$('filmGuide');
 let session=null;
 function info(message,bad=false){$('filmInfo').textContent=message;$('filmInfo').classList.toggle('bad',bad)}
@@ -1192,6 +1312,9 @@ function progress(p,message){
 }
 function mode(m){
  dlg.dataset.mode=m;
+ $('mixTools').hidden=!['ready','done'].includes(m);
+ $('filmRepair').hidden=m!=='ready';listen.hidden=m!=='ready';
+ if(m!=='ready')listen.pause();
  $('filmPanel').hidden=m!=='ready';$('filmMake').hidden=m!=='ready';
  $('filmProgress').hidden=m!=='busy';$('filmResult').hidden=m!=='done';
  $('filmClose').textContent=m==='busy'||m==='loading'?'İptal':'Kapat';
@@ -1210,7 +1333,10 @@ function clearMovie(j){
 function closeExport(){
  const j=session;if(!j)return;
  session=null;j.abort?.();j.cancelled=true;j.lock?.release().catch(()=>{});
- clearMovie(j);j.engine?.free();cv.width=cv.height=1;
+ clearMovie(j);listen.pause();listen.removeAttribute('src');listen.load();
+ if(j.wavURL)URL.revokeObjectURL(j.wavURL);
+ wavLink.removeAttribute('href');j.pcm=j.raw=null;
+ j.engine?.free();cv.width=cv.height=1;
  document.body.classList.remove('film-open');if(dlg.open)dlg.close();
  staticPreview()
 }
@@ -1223,7 +1349,7 @@ function refreshEngine(j){
 }
 function present(j,blob){
  if(!blob.size)throw Error('Video verisi boş. Uyumluluk modunu dene.');
- const ext=blob.type.includes('webm')?'webm':'mp4';
+ const ext=blob.type.includes('quicktime')?'mov':blob.type.includes('webm')?'webm':'mp4';
  const filename='MasicWord-'+j.plan.c.id+'-'+Date.now()+'.'+ext;
  j.url=URL.createObjectURL(blob);
  const a=$('filmDownload');a.href=j.url;a.download=filename;
@@ -1231,10 +1357,39 @@ function present(j,blob){
  let can=false;
  try{j.file=new File([blob],filename,{type:blob.type});can=!!navigator.share&&!!navigator.canShare?.({files:[j.file]})}catch{}
  $('filmShare').hidden=!can;
- mode('done');movie.src=j.url;movie.load();dlg.scrollTop=0;
- info(ext==='webm'?'Bu tarayıcı WebM üretti. MP4 için güncel Safari veya H.264 ve AAC destekli bir tarayıcı dene.':can?'Videoyu kontrol et. Paylaş menüsünden “Videoyu Kaydet” veya “Dosyalara Kaydet” seçeneğini kullanabilirsin.':'Videoyu kontrol et ve indirdikten sonra bu pencereyi kapat.')
+ mode('done');movie.muted=false;movie.defaultMuted=false;movie.src=j.url;movie.load();dlg.scrollTop=0;
+ const codec=ext==='mov'?'MOV · 48 kHz stereo PCM':ext==='mp4'?'MP4 · ses doğrulandı':'WebM · ses doğrulandı';
+ info(codec+'. '+(j.repaired?'Görüntü yeniden kodlanmadı. ':'')+'Oynatıp sesi kontrol et. '+(can?'Paylaş / Kaydet ile galeriye aktar.':'İndirdikten sonra pencereyi kapat.'))
 }
-async function startExport(){
+async function makeMovie(j){
+ const option=$('filmMode').value;
+ const config=option==='live'?null:await codecSettings(j.fps,j.bitrate);
+ j.check();
+ if(config){
+  let track={pcm:true,chunks:[j.raw]};
+  if(option!=='mov'){
+   try{track=await compressedTrack(j)}catch{j.check();info('AAC doğrulanamadı. Kayıpsız MOV hazırlanıyor.')}
+  }
+  j.check();
+  try{return await encodeFixed(j,track,config)}
+  catch(e){j.check();if(!availableFormats().length||e.message.startsWith('Dosya çok'))throw e}
+ }
+ j.check();progress(0,'Gerçek zamanlı kayıt');
+ const blob=await realtime(j,j.pcm);j.check();
+ progress(1,'Ses kanalı kontrol ediliyor');
+ if(option==='mov'&&blob.type.includes('mp4')){
+  try{return await attachMix(blob,j.raw,false)}catch{j.check()}
+ }
+ try{await verifySound(blob,j.plan.total);return blob}
+ catch(e){
+  j.check();
+  if(blob.type.includes('mp4')){
+   try{return await attachMix(blob,j.raw,false)}catch{j.check()}
+  }
+  throw Error('Tarayıcı sesli kaydı doğrulayamadı. Sessiz dosya kaydedilmedi. Senkron WAV’ı indirebilirsin.')
+ }
+}
+async function startExport(repairFile=null){
  const j=session;if(!j||dlg.dataset.mode!=='ready')return;
  j.fps=+$('filmFPS').value;j.bitrate=+$('filmQuality').value*1000000;
  mode('busy');progress(0,'Ses hazırlanıyor');dlg.scrollTop=0;
@@ -1243,18 +1398,12 @@ async function startExport(){
   if(navigator.wakeLock)navigator.wakeLock.request('screen').then(lock=>{
    if(j!==session||dlg.dataset.mode!=='busy')lock.release().catch(()=>{});else j.lock=lock
   }).catch(()=>{});
-  const config=$('filmMode').value==='auto'?await codecSettings(j.fps,j.bitrate):null;
-  j.check();
-  let pcm=await soundtrack(j.plan);j.check();
-  let blob=null;
-  if(config){
-   try{blob=await encodeFixed(j,pcm,config)}
-   catch(e){j.check();if(!availableFormats().length||e.message.startsWith('Dosya çok'))throw e;info('Sabit kare kodlaması kullanılamadı. Uyumlu kayda geçiliyor.')}
-  }
-  if(!blob){j.check();blob=await realtime(j,pcm)}
-  j.check();pcm=null;present(j,blob)
+  j.repaired=!!repairFile;
+  if(repairFile)progress(.3,'Görüntüye ses ekleniyor');
+  const blob=repairFile?await attachMix(repairFile,j.raw):await makeMovie(j);
+  j.check();present(j,blob)
  }catch(e){
-  if(session!==j)return;mode('ready');renderStill();info((e.message||'Dışa aktarma başarısız.')+' 30 FPS ve uyumluluk modunu deneyebilirsin.',true)
+  if(session!==j)return;mode('ready');renderStill();info((e.message||'Dışa aktarma başarısız.'),true)
  }finally{j.lock?.release().catch(()=>{});j.lock=null}
 }
 async function openExport(){
@@ -1275,10 +1424,18 @@ async function openExport(){
   if(j.plan.total>180)throw Error('Bu video 3 dakikayı aşıyor. Belleği korumak için turları ayrı oluştur.');
   $('filmLength').textContent=j.plan.total.toFixed(1)+' sn · '+c.count+' tur';
   seek.max=max(0,j.plan.total-.01);
-  const first=j.plan.scenes.find(s=>s.type==='game');
-  seek.value=first.start+first.pre+first.r.seconds*.48;
-  mode('ready');refreshEngine(j);
-  info('Çıktıyı kaydırarak kontrol et. Video her zaman baştan oluşturulur. MP4 desteklenmiyorsa WebM kullanılır.')
+
+  info('Ses miksleniyor…');
+  j.pcm=await soundtrack(j.plan);j.check();
+  if(!hasSignal(j.pcm))throw Error('Miks sessiz. Ses ayarlarında müziği veya efektleri aç ya da seslendirme yükle. Videoyu sessiz kaydetmedim.');
+  j.raw=toPCM(j.pcm);
+  j.wavURL=URL.createObjectURL(wav(j.raw));
+  wavLink.href=j.wavURL;wavLink.download='MasicWord-'+c.id+'-'+Date.now()+'.wav';
+  listen.src=j.wavURL;listen.muted=false;listen.load();
+  $('filmMixText').textContent=[j.plan.lines.length?j.plan.lines.length+' seslendirme':'Seslendirme yok',
+   mix.choice!=='off'&&mix.music?'Müzik açık':'Müzik kapalı',mix.on?'Efekt açık':'Efekt kapalı'].join(' · ');
+  seek.value=0;mode('ready');refreshEngine(j);
+  info('Oynat ile miksi dinle. Oluşturma sırasında ses duymaman normal. Video her zaman baştan başlar.')
  }catch(e){
   if(session!==j)return;
   mode('error');info(e.message||'Önizleme açılamadı.',true)
@@ -1290,16 +1447,32 @@ $('filmSafe').onchange=()=>{
  const n=$('filmSafe').value;
  cfg().safeBottom=n;session.plan.c.safeBottom=n;$('safeBottom').value=n;persist();refreshEngine(session)
 };
-$('filmMake').onclick=startExport;$('filmOpen').onclick=openExport;
+$('filmMake').onclick=()=>startExport();
+$('filmRepairBtn').onclick=()=>$('filmSource').click();
+$('filmSource').onchange=()=>{
+ const f=$('filmSource').files[0];$('filmSource').value='';
+ if(f&&confirm('Aynı proje, tur süreleri ve seslendirmeler seçili mi? Mevcut miks, seçtiğin sessiz videoya eklenerek yeni bir MOV oluşturulacak.'))startExport(f)
+};
+let anim;
+function followMix(){
+ if(!session||dlg.dataset.mode!=='ready'||listen.paused)return;
+ seek.value=listen.currentTime;renderStill();anim=requestAnimationFrame(followMix)
+}
+listen.onplay=()=>{cancelAnimationFrame(anim);followMix()};
+listen.onpause=()=>cancelAnimationFrame(anim);
+listen.onseeked=()=>{if(session&&dlg.dataset.mode==='ready'){seek.value=listen.currentTime;renderStill()}};
+$('filmOpen').onclick=openExport;
 $('filmClose').onclick=closeExport;
 dlg.oncancel=e=>{e.preventDefault();closeExport()};
-guide.onchange=showGuide;seek.oninput=renderStill;
+guide.onchange=showGuide;seek.oninput=()=>{
+ listen.pause();renderStill();if(listen.readyState>0)listen.currentTime=+seek.value
+};
 $('filmAgain').onclick=()=>{clearMovie(session);mode('ready');renderStill();info('Yeni videoyu oluşturmadan önce ayarları kontrol et.')};
 $('filmShare').onclick=async()=>{
  if(!session?.file)return;
  try{await navigator.share({files:[session.file]})}catch(e){if(e.name!=='AbortError')info('Paylaşım açılamadı. İndir düğmesini kullan.',true)}
 };
-movie.onerror=()=>{if(session?.url&&dlg.dataset.mode==='done')info('Bu tarayıcı dosyayı oynatamadı. Videoyu indirip kontrol et veya uyumluluk modunda tekrar oluştur.',true)};
+movie.onerror=()=>{if(session?.url&&dlg.dataset.mode==='done')info('Bu tarayıcı dosyayı oynatamadı. Videoyu indirip kontrol et veya gerçek zamanlı modu dene.',true)};
 document.addEventListener('visibilitychange',()=>{
  if(document.hidden&&session&&['busy','loading'].includes(dlg.dataset.mode)){
   closeExport();showError('Sekme arka plana geçti. Eksik video oluşmaması için işlem durduruldu.')
